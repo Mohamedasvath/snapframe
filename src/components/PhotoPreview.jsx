@@ -10,6 +10,112 @@ import {
   CheckCircle2,
 } from "lucide-react";
 
+const FRAME_SRC = "/frames/meelaban.png";
+
+// Frame opening measurements
+const OPENING = {
+  left: 0.212,
+  top: 0.256,
+  right: 0.189,
+  bottom: 0.221,
+  radius: 0.05,
+};
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+
+    img.onload = () => resolve(img);
+    img.onerror = () =>
+      reject(new Error(`Unable to load image: ${src}`));
+
+    img.src = src;
+  });
+}
+
+// Create ONE final image for Preview, Download and Share
+async function createFinalPhoto(photo) {
+  const [photoImage, frameImage] = await Promise.all([
+    loadImage(photo),
+    loadImage(FRAME_SRC),
+  ]);
+
+  const width = frameImage.naturalWidth;
+  const height = frameImage.naturalHeight;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d");
+
+  if (!ctx) {
+    throw new Error("Canvas is not supported");
+  }
+
+  // White background
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, width, height);
+
+  const x = width * OPENING.left;
+  const y = height * OPENING.top;
+  const w = width * (1 - OPENING.left - OPENING.right);
+  const h = height * (1 - OPENING.top - OPENING.bottom);
+
+  const radiusX = width * OPENING.radius;
+  const radiusY = height * OPENING.radius;
+
+  // Correct rounded-top opening path
+  ctx.save();
+  ctx.beginPath();
+
+  ctx.moveTo(x + radiusX, y);
+  ctx.lineTo(x + w - radiusX, y);
+
+  ctx.bezierCurveTo(
+    x + w - radiusX * 0.45,
+    y,
+    x + w,
+    y + radiusY * 0.45,
+    x + w,
+    y + radiusY
+  );
+
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.lineTo(x, y + radiusY);
+
+  ctx.bezierCurveTo(
+    x,
+    y + radiusY * 0.45,
+    x + radiusX * 0.45,
+    y,
+    x + radiusX,
+    y
+  );
+
+  ctx.closePath();
+  ctx.clip();
+
+  // Draw only camera area inside the opening
+  ctx.drawImage(photoImage, 0, 0, width, height);
+
+  ctx.restore();
+
+  // Draw frame on top of camera image
+  ctx.drawImage(frameImage, 0, 0, width, height);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("Unable to export final photo"));
+      },
+      "image/png"
+    );
+  });
+}
+
 export default function PhotoPreview() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -21,68 +127,125 @@ export default function PhotoPreview() {
       ""
   );
 
+  const [finalPhotoUrl, setFinalPhotoUrl] = useState("");
   const [savedToast, setSavedToast] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [photoError, setPhotoError] = useState("");
 
+  // Generate the final image once.
   useEffect(() => {
     if (!photo) {
       navigate("/camera", { replace: true });
+      return;
     }
+
+    let objectUrl;
+
+    createFinalPhoto(photo)
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        setFinalPhotoUrl(objectUrl);
+      })
+      .catch((error) => {
+        console.error("Photo composition failed:", error);
+        setPhotoError(
+          "Unable to prepare your photo. Please try again."
+        );
+      });
+
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [photo, navigate]);
 
   if (!photo) return null;
 
-  function triggerDownload() {
+  async function getFinalBlob() {
+    if (finalPhotoUrl) {
+      const response = await fetch(finalPhotoUrl);
+      return response.blob();
+    }
+
+    return createFinalPhoto(photo);
+  }
+
+  async function triggerDownload() {
+    const blob = await getFinalBlob();
+    const url = URL.createObjectURL(blob);
+
     const link = document.createElement("a");
-    link.href = photo;
-    link.download = `MeeLaban-Moment-${Date.now()}.jpg`;
+    link.href = url;
+    link.download = `MeeLaban-Moment-${Date.now()}.png`;
 
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
   }
 
-  function handleDownload() {
-    triggerDownload();
-    setSavedToast(true);
+  async function handleDownload() {
+    if (processing) return;
 
-    setTimeout(() => {
-      navigate("/thank-you");
-    }, 1100);
+    try {
+      setProcessing(true);
+
+      await triggerDownload();
+
+      setSavedToast(true);
+
+      setTimeout(() => {
+        navigate("/thank-you", { replace: true });
+      }, 1100);
+    } catch (error) {
+      console.error("Download failed:", error);
+      alert("Photo download failed. Please try again.");
+      setProcessing(false);
+    }
   }
 
   async function handleSocialShare(platform) {
+    if (processing) return;
+
     try {
-      const response = await fetch(photo);
-      const blob = await response.blob();
+      setProcessing(true);
+
+      const blob = await getFinalBlob();
 
       const file = new File(
         [blob],
-        "MeeLaban-Photo.jpg",
-        { type: "image/jpeg" }
+        "MeeLaban-Photo.png",
+        { type: "image/png" }
       );
 
       if (
         navigator.canShare &&
         navigator.canShare({ files: [file] })
       ) {
-        await navigator.share({
-          files: [file],
-          title: "Mee Laban Photo Booth",
-          text: "Capture the Moment, Keep the Memory! #MeeLaban",
-        });
+        try {
+          await navigator.share({
+            files: [file],
+            title: "Mee Laban Photo Booth",
+            text: "Capture the Moment, Keep the Memory! #MeeLaban",
+          });
 
-        navigate("/thank-you");
-        return;
+          navigate("/thank-you", { replace: true });
+          return;
+        } catch (shareError) {
+          if (shareError.name === "AbortError") {
+            setProcessing(false);
+            return;
+          }
+
+          throw shareError;
+        }
       }
-    } catch (err) {
-      console.warn("Native share skipped:", err);
-    }
 
-    // Desktop / non-WebShare fallback
-    triggerDownload();
-    setSavedToast(true);
+      // Fallback: download the same final image
+      await triggerDownload();
 
-    setTimeout(() => {
+      setSavedToast(true);
+
       if (platform === "whatsapp") {
         window.open(
           `https://wa.me/?text=${encodeURIComponent(
@@ -92,8 +255,14 @@ export default function PhotoPreview() {
         );
       }
 
-      navigate("/thank-you");
-    }, 1000);
+      setTimeout(() => {
+        navigate("/thank-you", { replace: true });
+      }, 1000);
+    } catch (error) {
+      console.error("Share failed:", error);
+      alert("Unable to share photo. Please try again.");
+      setProcessing(false);
+    }
   }
 
   return (
@@ -108,10 +277,7 @@ export default function PhotoPreview() {
             exit={{ y: -40, opacity: 0 }}
             className="fixed top-5 z-50 flex items-center gap-2 rounded-full bg-[#0056D6] px-5 py-2.5 text-xs font-display font-bold text-white shadow-xl"
           >
-            <CheckCircle2
-              size={16}
-              className="text-[#FFC700]"
-            />
+            <CheckCircle2 size={16} className="text-[#FFC700]" />
             <span>Photo Saved! Redirecting...</span>
           </motion.div>
         )}
@@ -121,7 +287,6 @@ export default function PhotoPreview() {
 
         {/* TOP NAVIGATION */}
         <header className="relative z-20 flex items-center justify-between">
-
           <motion.button
             whileTap={{ scale: 0.9 }}
             onClick={() => navigate("/camera")}
@@ -150,14 +315,8 @@ export default function PhotoPreview() {
 
           {/* YELLOW SPARKLES */}
           <motion.svg
-            animate={{
-              scale: [1, 1.15, 1],
-              rotate: [-4, 4, -4],
-            }}
-            transition={{
-              duration: 2.8,
-              repeat: Infinity,
-            }}
+            animate={{ scale: [1, 1.15, 1], rotate: [-4, 4, -4] }}
+            transition={{ duration: 2.8, repeat: Infinity }}
             className="absolute -left-7 -top-4 w-9 h-9"
             viewBox="0 0 40 40"
             fill="none"
@@ -172,14 +331,8 @@ export default function PhotoPreview() {
 
           {/* BLUE HEART */}
           <motion.svg
-            animate={{
-              y: [0, -6, 0],
-              rotate: [6, 12, 6],
-            }}
-            transition={{
-              duration: 3,
-              repeat: Infinity,
-            }}
+            animate={{ y: [0, -6, 0], rotate: [6, 12, 6] }}
+            transition={{ duration: 3, repeat: Infinity }}
             className="absolute -right-7 top-3 w-12 h-12"
             viewBox="0 0 70 70"
             fill="none"
@@ -192,60 +345,31 @@ export default function PhotoPreview() {
             />
           </motion.svg>
 
-          {/* FRAME CARD */}
+          {/* FINAL COMPOSITE IMAGE */}
           <motion.div
-            initial={{
-              opacity: 0,
-              y: 20,
-              scale: 0.96,
-            }}
-            animate={{
-              opacity: 1,
-              y: 0,
-              scale: 1,
-            }}
-            transition={{
-              duration: 0.4,
-              ease: "easeOut",
-            }}
+            initial={{ opacity: 0, y: 20, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.4, ease: "easeOut" }}
             className="w-full rounded-2xl bg-white p-2.5 shadow-[0_22px_50px_rgba(0,55,140,0.2)] border-2 border-white"
           >
-
-            {/* EXACT FRAME RATIO */}
             <div
               className="relative w-full overflow-hidden"
-              style={{
-                aspectRatio: "1216 / 1293",
-              }}
+              style={{ aspectRatio: "1216 / 1293" }}
             >
-
-              {/* CAMERA IMAGE - CLIPPED TO FRAME OPENING */}
-              <img
-                src={photo}
-                alt="Your Mee Laban Snap"
-                draggable="false"
-                className="absolute inset-0 w-full h-full"
-                style={{
-                  objectFit: "fill",
-                  clipPath:
-                    "inset(25.6% 18.9% 22.1% 21.2% round 5% 5% 0 0)",
-                }}
-              />
-
-              {/* ORIGINAL FRAME OVERLAY */}
-              <img
-                src="/frames/meelaban.png"
-                alt=""
-                draggable="false"
-                className="absolute inset-0 w-full h-full pointer-events-none select-none"
-                style={{
-                  objectFit: "fill",
-                }}
-              />
-
+              {finalPhotoUrl ? (
+                <img
+                  src={finalPhotoUrl}
+                  alt="Your Mee Laban Snap"
+                  draggable="false"
+                  className="absolute inset-0 block w-full h-full object-fill"
+                />
+              ) : (
+                <div className="absolute inset-0 flex items-center justify-center bg-blue-50 text-sm font-bold text-[#0056D6]">
+                  {photoError || "Preparing your photo..."}
+                </div>
+              )}
             </div>
 
-            {/* PHOTO CAPTION */}
             <div className="mt-2.5 flex items-center justify-between px-1.5">
               <span className="font-script font-bold text-xl text-[#0056D6]">
                 Sweet Memories ✨
@@ -255,7 +379,6 @@ export default function PhotoPreview() {
                 Mee LABAN
               </span>
             </div>
-
           </motion.div>
         </section>
 
@@ -266,7 +389,6 @@ export default function PhotoPreview() {
           transition={{ delay: 0.15 }}
           className="relative z-20 mt-4 text-center"
         >
-
           <h1 className="font-script font-bold text-5xl text-[#0056D6] -rotate-2 leading-[0.92]">
             Your Photo
             <br />
@@ -298,8 +420,9 @@ export default function PhotoPreview() {
             <motion.button
               whileHover={{ y: -3 }}
               whileTap={{ scale: 0.94 }}
+              disabled={!finalPhotoUrl || processing}
               onClick={() => handleSocialShare("instagram")}
-              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer disabled:opacity-50"
             >
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] text-white shadow-sm">
                 <svg
@@ -311,12 +434,7 @@ export default function PhotoPreview() {
                 >
                   <rect x="2" y="2" width="20" height="20" rx="5" />
                   <circle cx="12" cy="12" r="4" />
-                  <circle
-                    cx="17.5"
-                    cy="6.5"
-                    r="1"
-                    fill="currentColor"
-                  />
+                  <circle cx="17.5" cy="6.5" r="1" fill="currentColor" />
                 </svg>
               </div>
 
@@ -329,8 +447,9 @@ export default function PhotoPreview() {
             <motion.button
               whileHover={{ y: -3 }}
               whileTap={{ scale: 0.94 }}
+              disabled={!finalPhotoUrl || processing}
               onClick={() => handleSocialShare("whatsapp")}
-              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer disabled:opacity-50"
             >
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#25D366] text-white shadow-sm">
                 <svg
@@ -338,7 +457,7 @@ export default function PhotoPreview() {
                   viewBox="0 0 24 24"
                   fill="currentColor"
                 >
-                  <path d="M12.03 2C6.5 2 2.02 6.48 2.02 12c0 1.77.46 3.49 1.34 5.01L2 22l5.13-1.34A9.94 9.94 0 0 0 12.03 22c5.52 0 10-4.48 10-10s-4.48-10-10-10zm5.82 14.13c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.18-4.94-4.37-.14-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.02-2.42.27-.29.59-.36.79-.36.2 0 .39 0 .56.01.18.01.42-.07.66.5.24.58.83 2.02.9 2.17.07.15.12.32.02.51-.1.19-.15.32-.29.49-.15.17-.31.38-.44.51-.15.17-.13.61.13.61.29.29.76 1.25 1.63 2.03 1.12 1 2.07 1.31 2.36 1.46.29.15.46.12.63-.07.2-.19.73-.85.93-1.15.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.07.7-.17 1.38-.17 1.38z" />
+                  <path d="M12.03 2C6.5 2 2.02 6.48 2.02 12c0 1.77.46 3.49 1.34 5.01L2 22l5.13-1.34A9.94 9.94 0 0 0 12.03 22c5.52 0 10-4.48 10-10s-4.48-10-10-10zm5.82 14.13c-.24.68-1.41 1.3-1.95 1.38-.5.08-1.13.11-1.82-.11-.42-.13-.96-.31-1.65-.61-2.9-1.25-4.79-4.18-4.94-4.37-.14-.19-1.18-1.57-1.18-3 0-1.43.75-2.13 1.02-2.42.27-.29.59-.36.79-.36.2 0 .39 0 .56.01.18.01.42-.07.66.5.24.58.83 2.02.9 2.17.07.15.12.32.02.51-.1.19-.15.32-.29.49-.15.17-.3.38-.44.51-.15.17-.13.61.13.61.29.29.76 1.25 1.63 2.03 1.12 1 2.07 1.31 2.36 1.46.29.15.46.12.63-.07.2-.19.73-.85.93-1.15.2-.29.39-.24.66-.15.27.1 1.71.81 2 .95.07.7-.17 1.38-.17 1.38z" />
                 </svg>
               </div>
 
@@ -351,8 +470,9 @@ export default function PhotoPreview() {
             <motion.button
               whileHover={{ y: -3 }}
               whileTap={{ scale: 0.94 }}
+              disabled={!finalPhotoUrl || processing}
               onClick={handleDownload}
-              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-2 rounded-2xl bg-white py-3.5 px-2 shadow-[0_10px_24px_rgba(0,55,140,0.09)] border border-blue-100/70 cursor-pointer disabled:opacity-50"
             >
               <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0056D6] text-white shadow-sm">
                 <Download size={22} strokeWidth={2.5} />
@@ -362,7 +482,6 @@ export default function PhotoPreview() {
                 Download
               </span>
             </motion.button>
-
           </div>
 
           {/* RETAKE PHOTO */}
@@ -377,7 +496,6 @@ export default function PhotoPreview() {
               <span>Take Another Photo</span>
             </motion.button>
           </div>
-
         </motion.section>
 
         {/* BOTTOM DESSERT IMAGES */}
@@ -416,7 +534,6 @@ export default function PhotoPreview() {
             d="M0,42 C150,20 300,52 460,36 L460,60 L0,60 Z"
           />
         </svg>
-
       </div>
     </main>
   );
