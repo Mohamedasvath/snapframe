@@ -14,6 +14,15 @@ const photoFrames = [
   { id: "meelaban", image: "/frames/meelaban.png", name: "meelaban" },
 ];
 
+// Transparent camera opening measured from the supplied 1216 x 1293 frame PNG.
+// These shared values keep the live preview and captured photo aligned.
+const FRAME_OPENING = {
+  left: 258 / 1216,
+  top: 331 / 1293,
+  width: (989 - 258) / 1216,
+  height: (1008 - 331) / 1293,
+};
+
 function getUsedFrames() {
   try {
     return JSON.parse(sessionStorage.getItem("usedPhotoFrames") || "[]");
@@ -89,7 +98,7 @@ export default function Camera() {
   const [permissionState, setPermissionState] = useState("checking"); // 'checking' | 'prompt' | 'granted' | 'denied'
   const [errorMessage, setErrorMessage] = useState("");
   const [retry, setRetry] = useState(0);
-  const [frameSize, setFrameSize] = useState({ width: 1080, height: 1350 });
+  const [frameSize, setFrameSize] = useState({ width: 1216, height: 1293 });
 
   // Check browser camera permission status proactively
   useEffect(() => {
@@ -266,14 +275,15 @@ export default function Camera() {
     setPhotoFrame(nextFrame);
   }
 
-  function drawVideoCover(ctx, video, width, height) {
+  // Reproduce CSS object-cover inside the exact camera opening for the saved photo.
+  function drawVideoCover(ctx, video, x, y, width, height) {
     const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
     const drawWidth = video.videoWidth * scale;
     const drawHeight = video.videoHeight * scale;
-    const x = (width - drawWidth) / 2;
-    const y = (height - drawHeight) / 2;
+    const drawX = x + (width - drawWidth) / 2;
+    const drawY = y + (height - drawHeight) / 2;
 
-    ctx.drawImage(video, x, y, drawWidth, drawHeight);
+    ctx.drawImage(video, drawX, drawY, drawWidth, drawHeight);
   }
 
   function capturePhoto() {
@@ -301,12 +311,30 @@ export default function Camera() {
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas not supported");
 
+      const openingX = width * FRAME_OPENING.left;
+      const openingY = height * FRAME_OPENING.top;
+      const openingWidth = width * FRAME_OPENING.width;
+      const openingHeight = height * FRAME_OPENING.height;
+
+      // The PNG has transparent space outside its camera window. Use white there
+      // rather than allowing a JPEG export to turn transparent pixels black.
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+
       ctx.save();
       if (facingMode === "user") {
-        ctx.translate(width, 0);
+        // Mirror only the camera image within the opening.
+        ctx.translate(openingX * 2 + openingWidth, 0);
         ctx.scale(-1, 1);
       }
-      drawVideoCover(ctx, video, width, height);
+      drawVideoCover(
+        ctx,
+        video,
+        openingX,
+        openingY,
+        openingWidth,
+        openingHeight
+      );
       ctx.restore();
 
       if (frame && frame.complete && frame.naturalWidth) {
@@ -374,14 +402,24 @@ export default function Camera() {
             className="relative flex items-center justify-center overflow-hidden rounded-[22px]"
             style={{
               aspectRatio: `${frameSize.width} / ${frameSize.height}`,
-              height: "100%",
+              // Keep the full portrait PNG visible within the viewfinder on short
+              // screens as well as wide desktop layouts.
+              width: "min(100%, calc((100svh - 194px) * 0.94044))",
+              height: "auto",
               maxHeight: "100%",
-              width: "auto",
               maxWidth: "100%",
             }}
           >
-            {/* 1. Live Camera Feed (Inset inside the frame window so edges don't bleed outside PNG cutouts) */}
-            <div className="absolute inset-[6%] z-10 overflow-hidden rounded-[24px] bg-[#161B24]">
+            {/* 1. Live camera feed aligned to the transparent opening in meelaban.png */}
+            <div
+              className="absolute z-10 overflow-hidden bg-[#161B24]"
+              style={{
+                left: `${FRAME_OPENING.left * 100}%`,
+                top: `${FRAME_OPENING.top * 100}%`,
+                width: `${FRAME_OPENING.width * 100}%`,
+                height: `${FRAME_OPENING.height * 100}%`,
+              }}
+            >
               <video
                 ref={videoRef}
                 autoPlay
