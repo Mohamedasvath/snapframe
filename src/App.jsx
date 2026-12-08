@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Home from "./pages/Home";
 import Camera from "./components/Camera";
 import PhotoPreview from "./components/PhotoPreview";
+import ThankYou from "./components/Thankyou";
 
 function RootEntry() {
   const { search } = useLocation();
@@ -35,6 +36,7 @@ export default function App() {
         <Route path="/" element={<RootEntry />} />
         <Route path="/camera" element={<Camera />} />
         <Route path="/preview" element={<PhotoPreview />} />
+         <Route path="/thank-you" element={<ThankYou />} />
       </Routes>
     </div>
   );
